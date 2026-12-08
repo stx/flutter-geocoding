@@ -441,13 +441,26 @@ open class GeocodingLibraryPigeonProxyApiRegistrar {
     PigeonApiCLLocation.setUpMessageHandlers(binaryMessenger: binaryMessenger, api: nil)
     PigeonApiLocale.setUpMessageHandlers(binaryMessenger: binaryMessenger, api: nil)
     PigeonApiNSObject.setUpMessageHandlers(binaryMessenger: binaryMessenger, api: nil)
+
+    // In-flight replies keep this registrar alive through their codec, so it
+    // can outlive the engine and its binary messenger. Detach the finalizers
+    // now, so instances released later don't message Dart through it.
+    try? instanceManager.removeAllObjects()
+
+    // The codec holds this registrar strongly, so drop it to break the cycle.
+    // Replies that are still in flight keep their own codec, and with it this
+    // registrar, until they finish.
+    _codec = nil
   }
 }
 private class GeocodingLibraryPigeonInternalProxyApiCodecReaderWriter: FlutterStandardReaderWriter {
-  unowned let pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar
+  // Held strongly, not unowned. A geocoding request that finishes after the
+  // engine is detached replies through this codec once the plugin has released
+  // the registrar, and reading an unowned reference to it then aborts the app.
+  let pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar
 
   private class GeocodingLibraryPigeonInternalProxyApiCodecReader: GeocodingLibraryPigeonCodecReader {
-    unowned let pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar
+    let pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar
 
     init(data: Data, pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar) {
       self.pigeonRegistrar = pigeonRegistrar
@@ -471,7 +484,7 @@ private class GeocodingLibraryPigeonInternalProxyApiCodecReaderWriter: FlutterSt
   }
 
   private class GeocodingLibraryPigeonInternalProxyApiCodecWriter: GeocodingLibraryPigeonCodecWriter {
-    unowned let pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar
+    let pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar
 
     init(data: NSMutableData, pigeonRegistrar: GeocodingLibraryPigeonProxyApiRegistrar) {
       self.pigeonRegistrar = pigeonRegistrar
@@ -484,6 +497,14 @@ private class GeocodingLibraryPigeonInternalProxyApiCodecReaderWriter: FlutterSt
         return
       }
 
+      // Once the engine is detached, pigeonNewInstance ignores calls to Dart and
+      // never adds the instance, so the identifier lookups below would be nil
+      // and crash on their force unwrap. Nothing is listening for the reply, so
+      // write nil instead.
+      if pigeonRegistrar.ignoreCallsToDart {
+        super.writeValue(NSNull())
+        return
+      }
 
       if let instance = value as? CLFloor {
         pigeonRegistrar.apiDelegate.pigeonApiCLFloor(pigeonRegistrar).pigeonNewInstance(
